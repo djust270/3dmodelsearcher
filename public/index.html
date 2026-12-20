@@ -1102,7 +1102,6 @@
             // Route certain CDN URLs through proxy to bypass hotlink protection
             let thumbnail = model.thumbnail;
             if (thumbnail && (
-                thumbnail.includes('cdn.thingiverse.com') ||
                 thumbnail.includes('storage.thangs.com') ||
                 thumbnail.includes('cdn.creality.com') ||
                 thumbnail.includes('pic2-cdn.creality.com')
@@ -1115,7 +1114,7 @@
             card.innerHTML = `
                 <span class="model-rank">#${index + 1}</span>
                 <div class="model-image">
-                    <img src="${thumbnail}" alt="${model.title}" loading="lazy" class="${isPlaceholder ? 'placeholder' : ''}"
+                    <img src="${thumbnail}" alt="${model.title}" loading="lazy" referrerpolicy="no-referrer" class="${isPlaceholder ? 'placeholder' : ''}"
                          onerror="this.src='${generatePlaceholderSVG(site.name, site.color)}'; this.classList.add('placeholder');">
                 </div>
                 <div class="model-info">

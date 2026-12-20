@@ -213,7 +213,7 @@ async function searchThingiverse(query, limit = 10, page = 1) {
                         }));
                     }
                 } else {
-                    console.error(`Thingiverse API error: ${apiResponse.status}`);
+                    console.error(`Thingiverse API error: ${apiResponse.status} ${apiResponse.statusText} cf-mitigated=${apiResponse.headers.get('cf-mitigated')} content-type=${apiResponse.headers.get('content-type')}\n${(await apiResponse.text()).slice(0, 500)}`);
                 }
             } catch (apiError) {
                 console.error('Thingiverse API error:', apiError.message);
@@ -415,7 +415,7 @@ async function fetchPopularThingiverse(limit = 10) {
                     }));
                 }
             } else {
-                console.error(`Thingiverse API error: ${apiResponse.status}`);
+                console.error(`Thingiverse API error: ${apiResponse.status} ${apiResponse.statusText} cf-mitigated=${apiResponse.headers.get('cf-mitigated')} content-type=${apiResponse.headers.get('content-type')}\n${(await apiResponse.text()).slice(0, 500)}`);
             }
         } catch (apiError) {
             console.error('Thingiverse API error:', apiError.message);
@@ -563,6 +563,7 @@ async function fetchPopularCrealityCloud(limit = 10) {
 // Image proxy - fetches images server-side to bypass hotlink protection
 const imageCache = new Map();
 const IMAGE_CACHE_TTL = 30 * 60 * 1000; // 30 minutes
+const IMAGE_HOST_SUFFIXES = ['thangs.com', 'creality.com']; // thingiverse CDN is Cloudflare-challenged server-side; browser loads it directly
 
 app.get('/api/image', async (req, res) => {
     const { url } = req.query;
@@ -571,13 +572,17 @@ app.get('/api/image', async (req, res) => {
         return res.status(400).json({ error: 'URL parameter required' });
     }
 
-    try {
-        // Validate URL
-        const imageUrl = decodeURIComponent(url);
-        if (!imageUrl.startsWith('http://') && !imageUrl.startsWith('https://')) {
-            return res.status(400).json({ error: 'Invalid URL' });
-        }
+    // Only proxy https images from the known CDNs (prevents SSRF to localhost/internal hosts)
+    let parsed;
+    try { parsed = new URL(url); } catch { return res.status(400).json({ error: 'Invalid URL' }); }
+    const host = parsed.hostname;
+    if (parsed.protocol !== 'https:' || parsed.port ||
+        !IMAGE_HOST_SUFFIXES.some(s => host === s || host.endsWith('.' + s))) {
+        return res.status(400).json({ error: 'Invalid URL' });
+    }
+    const imageUrl = parsed.href;
 
+    try {
         // Check cache
         const cached = imageCache.get(imageUrl);
         if (cached && Date.now() - cached.timestamp < IMAGE_CACHE_TTL) {
@@ -588,15 +593,14 @@ app.get('/api/image', async (req, res) => {
 
         // Determine referer based on URL
         let referer = '';
-        if (imageUrl.includes('thingiverse.com')) {
-            referer = 'https://www.thingiverse.com/';
-        } else if (imageUrl.includes('thangs.com')) {
+        if (host.endsWith('thangs.com')) {
             referer = 'https://thangs.com/';
-        } else if (imageUrl.includes('creality.com')) {
+        } else if (host.endsWith('creality.com')) {
             referer = 'https://www.crealitycloud.com/';
         }
 
         const response = await fetch(imageUrl, {
+            redirect: 'error', // an allowed host must not bounce us to an internal one
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                 'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
@@ -608,13 +612,13 @@ app.get('/api/image', async (req, res) => {
             }
         });
 
-        if (!response.ok) {
-            console.error(`Image proxy error: ${response.status} for ${imageUrl}`);
-            return res.status(response.status).json({ error: 'Failed to fetch image' });
+        const contentType = response.headers.get('content-type') || '';
+        if (!response.ok || !contentType.startsWith('image/')) {
+            console.error(`Image proxy error: ${response.status} ${contentType} for ${imageUrl}`);
+            return res.status(502).json({ error: 'Failed to fetch image' });
         }
 
         const buffer = Buffer.from(await response.arrayBuffer());
-        const contentType = response.headers.get('content-type') || 'image/jpeg';
 
         // Cache the image
         imageCache.set(imageUrl, { buffer, contentType, timestamp: Date.now() });
